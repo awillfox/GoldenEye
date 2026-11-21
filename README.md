@@ -67,6 +67,7 @@ Open http://localhost:8080 and log in with your `ADMIN_USER` / `ADMIN_PASS`.
 | `S3_ENDPOINT` | — | S3 API URL, e.g. `http://192.168.1.50:9000`. Empty = AWS |
 | `S3_REGION` | `us-east-1` | S3 region |
 | `S3_ACCESS_KEY` / `S3_SECRET_KEY` | — | S3 credentials (required when `S3_BUCKET` is set) |
+| `PREVIEW_VAAPI_DEVICE` | — | VA-API render node, e.g. `/dev/dri/renderD128`. Set = live-preview transcode runs on the Intel/AMD GPU (needs `intel-media-va-driver` or `mesa-va-drivers`, and the service user in group `render`). Empty = libx264 on the CPU |
 
 ### S3 video storage
 

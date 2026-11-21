@@ -28,6 +28,11 @@ type Env struct {
 	S3Bucket    string `mapstructure:"S3_BUCKET"`
 	S3AccessKey string `mapstructure:"S3_ACCESS_KEY"`
 	S3SecretKey string `mapstructure:"S3_SECRET_KEY"`
+
+	// PreviewVAAPIDevice is a VA-API render node (for example
+	// /dev/dri/renderD128). When set, the live-preview transcode decodes and
+	// encodes on the GPU instead of with libx264 on the CPU. Empty = CPU.
+	PreviewVAAPIDevice string `mapstructure:"PREVIEW_VAAPI_DEVICE"`
 }
 
 // S3Enabled reports whether recordings are copied to S3.
@@ -56,7 +61,7 @@ func LoadEnv() (*Env, error) {
 	v.SetDefault("S3_REGION", "us-east-1")
 	// Keys with no default must still be registered, or Unmarshal never asks
 	// AutomaticEnv for them and values set only in the environment are lost.
-	for _, k := range []string{"S3_ENDPOINT", "S3_BUCKET", "S3_ACCESS_KEY", "S3_SECRET_KEY"} {
+	for _, k := range []string{"S3_ENDPOINT", "S3_BUCKET", "S3_ACCESS_KEY", "S3_SECRET_KEY", "PREVIEW_VAAPI_DEVICE"} {
 		v.SetDefault(k, "")
 	}
 
