@@ -40,7 +40,12 @@ type Server struct {
 	store       *storage.Store // nil when S3 is not configured
 	hlsProxy    *httputil.ReverseProxy
 	webrtcProxy *httputil.ReverseProxy
+	// kioskWebRTCProxy is webrtcProxy rewritten under /kiosk/webrtc.
+	kioskWebRTCProxy *httputil.ReverseProxy
 }
+
+// standalonePages render on their own, without base.html.
+var standalonePages = map[string]bool{"login.html": true, "kiosk.html": true}
 
 // New creates the Server and validates template parsing on startup.
 func New(
@@ -52,7 +57,7 @@ func New(
 	store *storage.Store,
 ) (*Server, error) {
 	// Validate that all templates parse correctly at startup.
-	for _, page := range []string{"login.html", "dashboard.html", "recordings.html"} {
+	for _, page := range []string{"login.html", "kiosk.html", "dashboard.html", "recordings.html"} {
 		if err := validateTemplate(page); err != nil {
 			return nil, err
 		}
@@ -67,19 +72,6 @@ func New(
 	if err != nil {
 		return nil, err
 	}
-	webrtcProxy := httputil.NewSingleHostReverseProxy(webrtcTarget)
-	// mediamtx's WHEP responses carry a Location header pointing at the session
-	// resource (for teardown). Rewrite it back under our /webrtc proxy prefix so
-	// the browser's DELETE stays same-origin and auth-gated.
-	webrtcProxy.ModifyResponse = func(resp *http.Response) error {
-		if loc := resp.Header.Get("Location"); loc != "" {
-			if u, perr := url.Parse(loc); perr == nil && strings.HasPrefix(u.Path, "/") {
-				resp.Header.Set("Location", "/webrtc"+u.Path)
-			}
-		}
-		return nil
-	}
-
 	return &Server{
 		db:          db,
 		q:           sqlc.New(db),
@@ -89,13 +81,32 @@ func New(
 		env:         env,
 		store:       store,
 		hlsProxy:    httputil.NewSingleHostReverseProxy(hlsTarget),
-		webrtcProxy: webrtcProxy,
+		webrtcProxy: newWHEPProxy(webrtcTarget, "/webrtc"),
+
+		kioskWebRTCProxy: newWHEPProxy(webrtcTarget, "/kiosk/webrtc"),
 	}, nil
+}
+
+// newWHEPProxy proxies WHEP signaling to mediamtx. mediamtx's WHEP responses
+// carry a Location header pointing at the session resource (for teardown).
+// It is rewritten back under prefix so the browser's DELETE stays same-origin
+// and passes through the same gate as the offer.
+func newWHEPProxy(target *url.URL, prefix string) *httputil.ReverseProxy {
+	p := httputil.NewSingleHostReverseProxy(target)
+	p.ModifyResponse = func(resp *http.Response) error {
+		if loc := resp.Header.Get("Location"); loc != "" {
+			if u, perr := url.Parse(loc); perr == nil && strings.HasPrefix(u.Path, "/") {
+				resp.Header.Set("Location", prefix+u.Path)
+			}
+		}
+		return nil
+	}
+	return p
 }
 
 // validateTemplate parses base + page to catch errors at startup, not at runtime.
 func validateTemplate(page string) error {
-	if page == "login.html" {
+	if standalonePages[page] {
 		_, err := template.New("").ParseFS(embedFS, "templates/"+page)
 		return err
 	}
@@ -106,6 +117,7 @@ func validateTemplate(page string) error {
 // Router returns the configured chi router.
 func (s *Server) Router() *chi.Mux {
 	r := chi.NewRouter()
+	r.Use(rememberPeer) // before RealIP: localOnly needs the real TCP peer
 	r.Use(middleware.RealIP)
 	r.Use(middleware.Logger)
 	r.Use(middleware.Recoverer)
@@ -126,6 +138,13 @@ func (s *Server) Router() *chi.Mux {
 	r.Get("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
+	})
+
+	// Kiosk: no login, but only browsers on this machine (see localOnly).
+	r.Group(func(r chi.Router) {
+		r.Use(localOnly)
+		r.Get("/kiosk", s.kioskPage)
+		r.HandleFunc("/kiosk/webrtc/*", s.kioskWebRTCHandler)
 	})
 
 	// Authenticated routes.
@@ -599,7 +618,7 @@ func (s *Server) render(w http.ResponseWriter, page string, data interface{}) {
 		t   *template.Template
 		err error
 	)
-	if page == "login.html" {
+	if standalonePages[page] {
 		t, err = template.New("").ParseFS(embedFS, "templates/"+page)
 	} else {
 		t, err = template.New("").ParseFS(embedFS, "templates/base.html", "templates/"+page)
@@ -611,8 +630,8 @@ func (s *Server) render(w http.ResponseWriter, page string, data interface{}) {
 	}
 
 	execName := "base"
-	if page == "login.html" {
-		execName = "login.html"
+	if standalonePages[page] {
+		execName = page
 	}
 	if err = t.ExecuteTemplate(w, execName, data); err != nil {
 		slog.Error("execute template", "page", page, "err", err)
