@@ -30,7 +30,24 @@ UPDATE recordings SET thumbnail_path = $2, duration_secs = $3 WHERE id = $1;
 -- name: DeleteOldRecordings :many
 DELETE FROM recordings
 WHERE started_at < now() - make_interval(days => $1)
-RETURNING path, thumbnail_path;
+RETURNING path, thumbnail_path, s3_key, thumbnail_s3_key;
+
+-- name: ListPendingUploads :many
+-- Recordings whose segment or thumbnail is not (fully) in S3 yet, one page at a
+-- time (keyset on id). The OR clause matches recordings_s3_pending_idx.
+SELECT id, path, size_bytes, thumbnail_path, s3_size_bytes, thumbnail_s3_key
+FROM recordings
+WHERE id > sqlc.arg('after_id')
+  AND ((s3_size_bytes IS DISTINCT FROM size_bytes)
+       OR (thumbnail_path IS NOT NULL AND thumbnail_s3_key IS NULL))
+ORDER BY id ASC
+LIMIT sqlc.arg('limit');
+
+-- name: MarkSegmentUploaded :exec
+UPDATE recordings SET s3_key = $2, s3_size_bytes = $3 WHERE id = $1;
+
+-- name: MarkThumbnailUploaded :exec
+UPDATE recordings SET thumbnail_s3_key = $2 WHERE id = $1;
 
 -- name: DeleteRecording :exec
 DELETE FROM recordings WHERE id = $1;

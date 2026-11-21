@@ -21,7 +21,17 @@ type Env struct {
 	MediamtxHLS    string `mapstructure:"MEDIAMTX_HLS"`
 	MediamtxWebRTC string `mapstructure:"MEDIAMTX_WEBRTC"`
 	MediamtxRTSP   string `mapstructure:"MEDIAMTX_RTSP"`
+
+	// S3 copy of recordings. Disabled when S3Bucket is empty.
+	S3Endpoint  string `mapstructure:"S3_ENDPOINT"`
+	S3Region    string `mapstructure:"S3_REGION"`
+	S3Bucket    string `mapstructure:"S3_BUCKET"`
+	S3AccessKey string `mapstructure:"S3_ACCESS_KEY"`
+	S3SecretKey string `mapstructure:"S3_SECRET_KEY"`
 }
+
+// S3Enabled reports whether recordings are copied to S3.
+func (e *Env) S3Enabled() bool { return e.S3Bucket != "" }
 
 // LoadEnv loads config from .env file (if present) then environment variables.
 // Environment variables always win over .env file values.
@@ -43,6 +53,12 @@ func LoadEnv() (*Env, error) {
 	v.SetDefault("MEDIAMTX_HLS", "http://127.0.0.1:8888")
 	v.SetDefault("MEDIAMTX_WEBRTC", "http://127.0.0.1:8889")
 	v.SetDefault("MEDIAMTX_RTSP", "rtsp://127.0.0.1:8554")
+	v.SetDefault("S3_REGION", "us-east-1")
+	// Keys with no default must still be registered, or Unmarshal never asks
+	// AutomaticEnv for them and values set only in the environment are lost.
+	for _, k := range []string{"S3_ENDPOINT", "S3_BUCKET", "S3_ACCESS_KEY", "S3_SECRET_KEY"} {
+		v.SetDefault(k, "")
+	}
 
 	var env Env
 	if err := v.Unmarshal(&env); err != nil {
@@ -69,6 +85,9 @@ func (e *Env) validate() error {
 	}
 	if len(e.MasterKey) < 32 {
 		return fmt.Errorf("MASTER_KEY must be at least 32 bytes")
+	}
+	if e.S3Enabled() && (e.S3AccessKey == "" || e.S3SecretKey == "") {
+		return fmt.Errorf("S3_ACCESS_KEY and S3_SECRET_KEY are required when S3_BUCKET is set")
 	}
 	return nil
 }

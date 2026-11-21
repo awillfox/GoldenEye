@@ -32,7 +32,13 @@ type Recording struct {
 	SizeBytes     pgtype.Int8        `db:"size_bytes" json:"size_bytes"`
 	ThumbnailPath pgtype.Text        `db:"thumbnail_path" json:"thumbnail_path"`
 	DurationSecs  pgtype.Int4        `db:"duration_secs" json:"duration_secs"`
-	CreatedAt     pgtype.Timestamptz `db:"created_at" json:"created_at"`
+	// Object key of the uploaded segment; null until first upload
+	S3Key pgtype.Text `db:"s3_key" json:"s3_key"`
+	// size_bytes at the time of the last upload; differs from size_bytes when the local file grew after upload
+	S3SizeBytes pgtype.Int8 `db:"s3_size_bytes" json:"s3_size_bytes"`
+	// Object key of the uploaded thumbnail; null until uploaded
+	ThumbnailS3Key pgtype.Text        `db:"thumbnail_s3_key" json:"thumbnail_s3_key"`
+	CreatedAt      pgtype.Timestamptz `db:"created_at" json:"created_at"`
 }
 
 type User struct {

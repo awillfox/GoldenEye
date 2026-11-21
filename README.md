@@ -13,7 +13,7 @@ browser ◄── auth ── goldeneye ──► PostgreSQL
 ```
 
 - **mediamtx** pulls each camera once and serves both the recorder and HLS from one connection
-- **goldeneye** is the Go control plane: camera management, auth, rotation, dashboard
+- **goldeneye** is the Go control plane: camera management, auth, rotation, dashboard, optional S3 copy of recordings
 
 ## Prerequisites
 
@@ -63,6 +63,30 @@ Open http://localhost:8080 and log in with your `ADMIN_USER` / `ADMIN_PASS`.
 | `MEDIAMTX_API` | `http://127.0.0.1:9997` | mediamtx control API |
 | `MEDIAMTX_HLS` | `http://127.0.0.1:8888` | mediamtx HLS endpoint |
 | `MEDIAMTX_RTSP` | `rtsp://127.0.0.1:8554` | mediamtx RTSP endpoint |
+| `S3_BUCKET` | — | Bucket for the S3 copy of recordings. Empty = S3 off |
+| `S3_ENDPOINT` | — | S3 API URL, e.g. `http://192.168.1.50:9000`. Empty = AWS |
+| `S3_REGION` | `us-east-1` | S3 region |
+| `S3_ACCESS_KEY` / `S3_SECRET_KEY` | — | S3 credentials (required when `S3_BUCKET` is set) |
+
+### S3 video storage
+
+With `S3_BUCKET` set, every finished segment and its thumbnail is copied to S3; the
+local files stay where they are. Any S3-compatible server works (AWS, RustFS, MinIO,
+R2); requests use path-style addressing.
+
+- **Upload:** a worker runs every minute. A segment is uploaded once its file has not
+  changed for 90 s and the indexer has recorded its final size. Recordings made before
+  S3 was enabled are back-filled the same way. If a file grows after upload, it is
+  uploaded again.
+- **Object keys** mirror `RECORDINGS_DIR`: `<camera>/<YYYY-MM-DD_HH-MM-SS>.mp4` and
+  `.thumbs/<id>.jpg`.
+- **Playback:** `/vod/{id}` and `/thumbnail/{id}` stream from S3 through GoldenEye
+  (login enforced, Range/seek supported). Until a segment is uploaded, or if S3 fails,
+  they serve the local file.
+- **Rotation** deletes the S3 objects together with the rows and local files. A
+  failed S3 delete is logged and leaves the object orphaned in the bucket.
+- The bucket is created on startup if missing. If S3 is unreachable at startup,
+  GoldenEye exits instead of running without the copy.
 
 ### `config.json` — runtime settings (editable from dashboard)
 

@@ -32,7 +32,10 @@ internal/auth/               bcrypt, JWT, chi middleware, role guard
 internal/camera/service.go   CRUD + mediamtx reconcile
 internal/mediamtx/client.go  mediamtx HTTP API client
 internal/index/indexer.go    scan RECORDINGS_DIR → upsert recordings table
-internal/rotation/sweeper.go hourly delete rows+files older than retention_days
+internal/rotation/sweeper.go hourly delete rows+files(+S3 objects) older than retention_days
+internal/storage/s3.go       S3 client wrapper (aws-sdk-go-v2, path-style)
+internal/upload/uploader.go  copy finished segments + thumbnails to S3 (S3_BUCKET set)
+internal/web/s3serve.go      stream S3 objects for /vod and /thumbnail (Range passthrough)
 internal/web/server.go       chi router + all handlers
 internal/web/templates/      html/template pages (parsed fresh per request)
 internal/web/static/         app.css (Tailwind), hls.min.js (embedded)
@@ -78,6 +81,7 @@ rsync bin/goldeneye bin/mediamtx mediamtx.yml config.json user@host:/deploy/dir/
 - Recorder: mediamtx native (`record: true` per path), not a separate ffmpeg process
 - HLS live view: on-demand (mediamtx muxer spins up on first viewer), proxied behind auth at `/hls/{name}/*`
 - Indexer scans `RECORDINGS_DIR` every 2 min, upserts `recordings` table (path unique)
-- Rotation: hourly ticker, `DELETE FROM recordings WHERE started_at < now() - make_interval(days => N) RETURNING path` then `os.Remove`
+- Rotation: hourly ticker, `DELETE FROM recordings WHERE started_at < now() - make_interval(days => N) RETURNING path, ..., s3_key, thumbnail_s3_key` then `os.Remove` + S3 DeleteObjects
+- S3 (optional, `S3_BUCKET`): local disk stays primary; uploader copies a segment once idle 90s and on-disk size == indexed `size_bytes`, then sets `s3_key` + `s3_size_bytes`. Pending = `s3_size_bytes IS DISTINCT FROM size_bytes` (partial index `recordings_s3_pending_idx`). `/vod` uses S3 only when `s3_size_bytes == size_bytes`, else local file
 - Settings written atomically: tmp file → `os.Rename`, guarded by `sync.RWMutex`
 - Admin bootstrap: if `users` table empty on startup, create admin from `ADMIN_USER`/`ADMIN_PASS` in `.env`

@@ -45,6 +45,9 @@ CREATE TABLE "public"."recordings" (
   "size_bytes" bigint NULL,
   "thumbnail_path" text NULL,
   "duration_secs" integer NULL,
+  "s3_key" text NULL,
+  "s3_size_bytes" bigint NULL,
+  "thumbnail_s3_key" text NULL,
   "created_at" timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY ("id"),
   CONSTRAINT "recordings_camera_id_fkey" FOREIGN KEY ("camera_id") REFERENCES "public"."cameras" ("id") ON UPDATE NO ACTION ON DELETE CASCADE
@@ -53,7 +56,15 @@ CREATE TABLE "public"."recordings" (
 CREATE INDEX "recordings_camera_started_idx" ON "public"."recordings" ("camera_id", "started_at");
 -- Create index "recordings_path_key" to table: "recordings"
 CREATE UNIQUE INDEX "recordings_path_key" ON "public"."recordings" ("path");
+-- Create index "recordings_s3_pending_idx" to table: "recordings"
+CREATE INDEX "recordings_s3_pending_idx" ON "public"."recordings" ("id") WHERE ((s3_size_bytes IS DISTINCT FROM size_bytes) OR ((thumbnail_path IS NOT NULL) AND (thumbnail_s3_key IS NULL)));
 -- Set comment to column: "path" on table: "recordings"
 COMMENT ON COLUMN "public"."recordings"."path" IS 'Absolute path to the fMP4 segment file';
 -- Set comment to column: "started_at" on table: "recordings"
 COMMENT ON COLUMN "public"."recordings"."started_at" IS 'Parsed from segment filename';
+-- Set comment to column: "s3_key" on table: "recordings"
+COMMENT ON COLUMN "public"."recordings"."s3_key" IS 'Object key of the uploaded segment; null until first upload';
+-- Set comment to column: "s3_size_bytes" on table: "recordings"
+COMMENT ON COLUMN "public"."recordings"."s3_size_bytes" IS 'size_bytes at the time of the last upload; differs from size_bytes when the local file grew after upload';
+-- Set comment to column: "thumbnail_s3_key" on table: "recordings"
+COMMENT ON COLUMN "public"."recordings"."thumbnail_s3_key" IS 'Object key of the uploaded thumbnail; null until uploaded';

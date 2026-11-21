@@ -117,6 +117,21 @@ table "recordings" {
     type = integer
     null = true
   }
+  column "s3_key" {
+    type    = text
+    null    = true
+    comment = "Object key of the uploaded segment; null until first upload"
+  }
+  column "s3_size_bytes" {
+    type    = bigint
+    null    = true
+    comment = "size_bytes at the time of the last upload; differs from size_bytes when the local file grew after upload"
+  }
+  column "thumbnail_s3_key" {
+    type    = text
+    null    = true
+    comment = "Object key of the uploaded thumbnail; null until uploaded"
+  }
   column "created_at" {
     type    = timestamptz
     null    = false
@@ -136,6 +151,10 @@ table "recordings" {
   }
   index "recordings_camera_started_idx" {
     columns = [column.camera_id, column.started_at]
+  }
+  index "recordings_s3_pending_idx" {
+    columns = [column.id]
+    where   = "(s3_size_bytes IS DISTINCT FROM size_bytes) OR (thumbnail_path IS NOT NULL AND thumbnail_s3_key IS NULL)"
   }
 }
 

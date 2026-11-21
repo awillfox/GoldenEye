@@ -34,12 +34,14 @@ func (q *Queries) CountRecordingsByCamera(ctx context.Context, arg CountRecordin
 const deleteOldRecordings = `-- name: DeleteOldRecordings :many
 DELETE FROM recordings
 WHERE started_at < now() - make_interval(days => $1)
-RETURNING path, thumbnail_path
+RETURNING path, thumbnail_path, s3_key, thumbnail_s3_key
 `
 
 type DeleteOldRecordingsRow struct {
-	Path          string      `db:"path" json:"path"`
-	ThumbnailPath pgtype.Text `db:"thumbnail_path" json:"thumbnail_path"`
+	Path           string      `db:"path" json:"path"`
+	ThumbnailPath  pgtype.Text `db:"thumbnail_path" json:"thumbnail_path"`
+	S3Key          pgtype.Text `db:"s3_key" json:"s3_key"`
+	ThumbnailS3Key pgtype.Text `db:"thumbnail_s3_key" json:"thumbnail_s3_key"`
 }
 
 func (q *Queries) DeleteOldRecordings(ctx context.Context, days int32) ([]DeleteOldRecordingsRow, error) {
@@ -51,7 +53,12 @@ func (q *Queries) DeleteOldRecordings(ctx context.Context, days int32) ([]Delete
 	items := []DeleteOldRecordingsRow{}
 	for rows.Next() {
 		var i DeleteOldRecordingsRow
-		if err := rows.Scan(&i.Path, &i.ThumbnailPath); err != nil {
+		if err := rows.Scan(
+			&i.Path,
+			&i.ThumbnailPath,
+			&i.S3Key,
+			&i.ThumbnailS3Key,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -72,7 +79,7 @@ func (q *Queries) DeleteRecording(ctx context.Context, id int64) error {
 }
 
 const getRecording = `-- name: GetRecording :one
-SELECT id, camera_id, path, started_at, ended_at, size_bytes, thumbnail_path, duration_secs, created_at FROM recordings WHERE id = $1
+SELECT id, camera_id, path, started_at, ended_at, size_bytes, thumbnail_path, duration_secs, s3_key, s3_size_bytes, thumbnail_s3_key, created_at FROM recordings WHERE id = $1
 `
 
 func (q *Queries) GetRecording(ctx context.Context, id int64) (Recording, error) {
@@ -87,13 +94,69 @@ func (q *Queries) GetRecording(ctx context.Context, id int64) (Recording, error)
 		&i.SizeBytes,
 		&i.ThumbnailPath,
 		&i.DurationSecs,
+		&i.S3Key,
+		&i.S3SizeBytes,
+		&i.ThumbnailS3Key,
 		&i.CreatedAt,
 	)
 	return i, err
 }
 
+const listPendingUploads = `-- name: ListPendingUploads :many
+SELECT id, path, size_bytes, thumbnail_path, s3_size_bytes, thumbnail_s3_key
+FROM recordings
+WHERE id > $1
+  AND ((s3_size_bytes IS DISTINCT FROM size_bytes)
+       OR (thumbnail_path IS NOT NULL AND thumbnail_s3_key IS NULL))
+ORDER BY id ASC
+LIMIT $2
+`
+
+type ListPendingUploadsParams struct {
+	AfterID int64 `db:"after_id" json:"after_id"`
+	Limit   int32 `db:"limit" json:"limit"`
+}
+
+type ListPendingUploadsRow struct {
+	ID             int64       `db:"id" json:"id"`
+	Path           string      `db:"path" json:"path"`
+	SizeBytes      pgtype.Int8 `db:"size_bytes" json:"size_bytes"`
+	ThumbnailPath  pgtype.Text `db:"thumbnail_path" json:"thumbnail_path"`
+	S3SizeBytes    pgtype.Int8 `db:"s3_size_bytes" json:"s3_size_bytes"`
+	ThumbnailS3Key pgtype.Text `db:"thumbnail_s3_key" json:"thumbnail_s3_key"`
+}
+
+// Recordings whose segment or thumbnail is not (fully) in S3 yet, one page at a
+// time (keyset on id). The OR clause matches recordings_s3_pending_idx.
+func (q *Queries) ListPendingUploads(ctx context.Context, arg ListPendingUploadsParams) ([]ListPendingUploadsRow, error) {
+	rows, err := q.db.Query(ctx, listPendingUploads, arg.AfterID, arg.Limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListPendingUploadsRow{}
+	for rows.Next() {
+		var i ListPendingUploadsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Path,
+			&i.SizeBytes,
+			&i.ThumbnailPath,
+			&i.S3SizeBytes,
+			&i.ThumbnailS3Key,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listRecordings = `-- name: ListRecordings :many
-SELECT id, camera_id, path, started_at, ended_at, size_bytes, thumbnail_path, duration_secs, created_at FROM recordings
+SELECT id, camera_id, path, started_at, ended_at, size_bytes, thumbnail_path, duration_secs, s3_key, s3_size_bytes, thumbnail_s3_key, created_at FROM recordings
 WHERE ($1::bigint IS NULL OR camera_id = $1::bigint)
   AND ($2::timestamptz IS NULL OR started_at >= $2::timestamptz)
   AND ($3::timestamptz   IS NULL OR started_at <  $3::timestamptz)
@@ -134,6 +197,9 @@ func (q *Queries) ListRecordings(ctx context.Context, arg ListRecordingsParams) 
 			&i.SizeBytes,
 			&i.ThumbnailPath,
 			&i.DurationSecs,
+			&i.S3Key,
+			&i.S3SizeBytes,
+			&i.ThumbnailS3Key,
 			&i.CreatedAt,
 		); err != nil {
 			return nil, err
@@ -147,7 +213,7 @@ func (q *Queries) ListRecordings(ctx context.Context, arg ListRecordingsParams) 
 }
 
 const listRecordingsByCamera = `-- name: ListRecordingsByCamera :many
-SELECT id, camera_id, path, started_at, ended_at, size_bytes, thumbnail_path, duration_secs, created_at FROM recordings
+SELECT id, camera_id, path, started_at, ended_at, size_bytes, thumbnail_path, duration_secs, s3_key, s3_size_bytes, thumbnail_s3_key, created_at FROM recordings
 WHERE camera_id = $1
   AND ($2::timestamptz IS NULL OR started_at >= $2::timestamptz)
   AND ($3::timestamptz   IS NULL OR started_at <  $3::timestamptz)
@@ -188,6 +254,9 @@ func (q *Queries) ListRecordingsByCamera(ctx context.Context, arg ListRecordings
 			&i.SizeBytes,
 			&i.ThumbnailPath,
 			&i.DurationSecs,
+			&i.S3Key,
+			&i.S3SizeBytes,
+			&i.ThumbnailS3Key,
 			&i.CreatedAt,
 		); err != nil {
 			return nil, err
@@ -198,6 +267,35 @@ func (q *Queries) ListRecordingsByCamera(ctx context.Context, arg ListRecordings
 		return nil, err
 	}
 	return items, nil
+}
+
+const markSegmentUploaded = `-- name: MarkSegmentUploaded :exec
+UPDATE recordings SET s3_key = $2, s3_size_bytes = $3 WHERE id = $1
+`
+
+type MarkSegmentUploadedParams struct {
+	ID          int64       `db:"id" json:"id"`
+	S3Key       pgtype.Text `db:"s3_key" json:"s3_key"`
+	S3SizeBytes pgtype.Int8 `db:"s3_size_bytes" json:"s3_size_bytes"`
+}
+
+func (q *Queries) MarkSegmentUploaded(ctx context.Context, arg MarkSegmentUploadedParams) error {
+	_, err := q.db.Exec(ctx, markSegmentUploaded, arg.ID, arg.S3Key, arg.S3SizeBytes)
+	return err
+}
+
+const markThumbnailUploaded = `-- name: MarkThumbnailUploaded :exec
+UPDATE recordings SET thumbnail_s3_key = $2 WHERE id = $1
+`
+
+type MarkThumbnailUploadedParams struct {
+	ID             int64       `db:"id" json:"id"`
+	ThumbnailS3Key pgtype.Text `db:"thumbnail_s3_key" json:"thumbnail_s3_key"`
+}
+
+func (q *Queries) MarkThumbnailUploaded(ctx context.Context, arg MarkThumbnailUploadedParams) error {
+	_, err := q.db.Exec(ctx, markThumbnailUploaded, arg.ID, arg.ThumbnailS3Key)
+	return err
 }
 
 const updateRecordingMeta = `-- name: UpdateRecordingMeta :exec
@@ -221,7 +319,7 @@ VALUES ($1, $2, $3, $4, $5)
 ON CONFLICT (path) DO UPDATE
 SET ended_at   = EXCLUDED.ended_at,
     size_bytes = EXCLUDED.size_bytes
-RETURNING id, camera_id, path, started_at, ended_at, size_bytes, thumbnail_path, duration_secs, created_at
+RETURNING id, camera_id, path, started_at, ended_at, size_bytes, thumbnail_path, duration_secs, s3_key, s3_size_bytes, thumbnail_s3_key, created_at
 `
 
 type UpsertRecordingParams struct {
@@ -250,6 +348,9 @@ func (q *Queries) UpsertRecording(ctx context.Context, arg UpsertRecordingParams
 		&i.SizeBytes,
 		&i.ThumbnailPath,
 		&i.DurationSecs,
+		&i.S3Key,
+		&i.S3SizeBytes,
+		&i.ThumbnailS3Key,
 		&i.CreatedAt,
 	)
 	return i, err

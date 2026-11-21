@@ -15,6 +15,7 @@ import (
 	"golden_eye/internal/auth"
 	"golden_eye/internal/camera"
 	"golden_eye/internal/config"
+	"golden_eye/internal/storage"
 	"golden_eye/sqlc"
 
 	"github.com/go-chi/chi/v5"
@@ -36,6 +37,7 @@ type Server struct {
 	camSvc      *camera.Service
 	settings    *config.Manager
 	env         *config.Env
+	store       *storage.Store // nil when S3 is not configured
 	hlsProxy    *httputil.ReverseProxy
 	webrtcProxy *httputil.ReverseProxy
 }
@@ -47,6 +49,7 @@ func New(
 	camSvc *camera.Service,
 	settings *config.Manager,
 	env *config.Env,
+	store *storage.Store,
 ) (*Server, error) {
 	// Validate that all templates parse correctly at startup.
 	for _, page := range []string{"login.html", "dashboard.html", "recordings.html"} {
@@ -84,6 +87,7 @@ func New(
 		camSvc:      camSvc,
 		settings:    settings,
 		env:         env,
+		store:       store,
 		hlsProxy:    httputil.NewSingleHostReverseProxy(hlsTarget),
 		webrtcProxy: webrtcProxy,
 	}, nil
@@ -209,6 +213,13 @@ func (s *Server) vodHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Prefer S3 only when its copy is current: s3_size_bytes lags size_bytes
+	// while a re-upload of a file that grew is still pending.
+	if s.store != nil && rec.S3Key.Valid && rec.S3SizeBytes == rec.SizeBytes {
+		if s.serveObject(w, r, rec.S3Key.String, "video/mp4", "") {
+			return
+		}
+	}
 	http.ServeFile(w, r, rec.Path)
 }
 
@@ -225,7 +236,13 @@ func (s *Server) thumbnailHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	w.Header().Set("Cache-Control", "public, max-age=86400")
+	const cacheControl = "public, max-age=86400"
+	if s.store != nil && rec.ThumbnailS3Key.Valid {
+		if s.serveObject(w, r, rec.ThumbnailS3Key.String, "image/jpeg", cacheControl) {
+			return
+		}
+	}
+	w.Header().Set("Cache-Control", cacheControl)
 	http.ServeFile(w, r, rec.ThumbnailPath.String)
 }
 

@@ -19,6 +19,8 @@ import (
 	"golden_eye/internal/mediamtx"
 	"golden_eye/internal/recorder"
 	"golden_eye/internal/rotation"
+	"golden_eye/internal/storage"
+	"golden_eye/internal/upload"
 	"golden_eye/internal/web"
 	"golden_eye/sqlc"
 
@@ -72,6 +74,28 @@ func run() error {
 		slog.Info("mediamtx connected", "api", env.MediamtxAPI)
 	}
 
+	// ── S3 (optional) ─────────────────────────────────────────────────────────
+	// A nil store disables every S3 path: no uploads, local-only playback and
+	// rotation. An unreachable S3 server is fatal, so a typo in .env is not
+	// mistaken for a working off-site copy.
+	var store *storage.Store
+	if env.S3Enabled() {
+		store = storage.New(storage.Config{
+			Endpoint:  env.S3Endpoint,
+			Region:    env.S3Region,
+			Bucket:    env.S3Bucket,
+			AccessKey: env.S3AccessKey,
+			SecretKey: env.S3SecretKey,
+		})
+		s3Ctx, s3Cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		created, s3Err := store.EnsureBucket(s3Ctx)
+		s3Cancel()
+		if s3Err != nil {
+			return fmt.Errorf("s3: %w", s3Err)
+		}
+		slog.Info("s3 storage enabled", "endpoint", env.S3Endpoint, "bucket", env.S3Bucket, "created_bucket", created)
+	}
+
 	// ── Recorder supervisor + camera service ──────────────────────────────────
 	rec := recorder.New(recorder.Config{
 		RecordingsDir: env.RecordingsDir,
@@ -93,11 +117,16 @@ func run() error {
 	indexer := index.New(pool, env.RecordingsDir, 2*time.Minute)
 	go indexer.Run(workerCtx)
 
-	sweeper := rotation.New(pool, settings)
+	sweeper := rotation.New(pool, settings, store)
 	go sweeper.Run(workerCtx)
 
+	if store != nil {
+		uploader := upload.New(pool, store, env.RecordingsDir, time.Minute)
+		go uploader.Run(workerCtx)
+	}
+
 	// ── HTTP server ───────────────────────────────────────────────────────────
-	srv, err := web.New(pool, authSvc, camSvc, settings, env)
+	srv, err := web.New(pool, authSvc, camSvc, settings, env, store)
 	if err != nil {
 		return fmt.Errorf("build server: %w", err)
 	}
