@@ -126,7 +126,7 @@ func run() error {
 	}
 
 	// ── HTTP server ───────────────────────────────────────────────────────────
-	srv, err := web.New(pool, authSvc, camSvc, settings, env, store)
+	srv, err := web.New(pool, authSvc, camSvc, settings, sweeper, env, store)
 	if err != nil {
 		return fmt.Errorf("build server: %w", err)
 	}

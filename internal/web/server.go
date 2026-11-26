@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"embed"
 	"html/template"
 	"io/fs"
@@ -15,6 +16,7 @@ import (
 	"golden_eye/internal/auth"
 	"golden_eye/internal/camera"
 	"golden_eye/internal/config"
+	"golden_eye/internal/rotation"
 	"golden_eye/internal/storage"
 	"golden_eye/sqlc"
 
@@ -36,6 +38,7 @@ type Server struct {
 	authSvc     *auth.Service
 	camSvc      *camera.Service
 	settings    *config.Manager
+	sweeper     *rotation.Sweeper
 	env         *config.Env
 	store       *storage.Store // nil when S3 is not configured
 	hlsProxy    *httputil.ReverseProxy
@@ -53,6 +56,7 @@ func New(
 	authSvc *auth.Service,
 	camSvc *camera.Service,
 	settings *config.Manager,
+	sweeper *rotation.Sweeper,
 	env *config.Env,
 	store *storage.Store,
 ) (*Server, error) {
@@ -78,6 +82,7 @@ func New(
 		authSvc:     authSvc,
 		camSvc:      camSvc,
 		settings:    settings,
+		sweeper:     sweeper,
 		env:         env,
 		store:       store,
 		hlsProxy:    httputil.NewSingleHostReverseProxy(hlsTarget),
@@ -183,6 +188,7 @@ func (s *Server) Router() *chi.Mux {
 			// Settings
 			r.Get("/api/settings", s.apiGetSettings)
 			r.Put("/api/settings", s.apiUpdateSettings)
+			r.Post("/api/cleanup", s.apiRunCleanup)
 
 			// Users
 			r.Get("/api/users", s.apiListUsers)
@@ -424,6 +430,18 @@ func (s *Server) apiUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	render.JSON(w, r, s.settings.Get())
+}
+
+// apiRunCleanup runs the retention sweep now, using the saved retention_days.
+// The sweep is detached from client cancellation: once rows are deleted, the
+// file and S3 removal must finish or those objects are orphaned.
+func (s *Server) apiRunCleanup(w http.ResponseWriter, r *http.Request) {
+	res, err := s.sweeper.Sweep(context.WithoutCancel(r.Context()))
+	if err != nil {
+		renderErr(w, r, http.StatusInternalServerError, err)
+		return
+	}
+	render.JSON(w, r, res)
 }
 
 // Users

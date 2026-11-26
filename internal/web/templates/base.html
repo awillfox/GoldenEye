@@ -165,6 +165,10 @@ document.addEventListener('click', (e) => {
         <input id="setting-segment" class="input tnum" type="number" min="1" step="1" required inputmode="numeric" aria-describedby="setting-segment-help"/>
         <p id="setting-segment-help" class="field-help">Length of each recording file. A new length applies after GoldenEye restarts or a camera is added, edited or deleted.</p>
       </div>
+      <div class="field">
+        <button id="cleanup-now" type="button" class="btn btn-outlined self-start" aria-describedby="cleanup-now-help">Clean up now</button>
+        <p id="cleanup-now-help" class="field-help">Delete recordings older than the saved retention now, without waiting for the hourly cleanup.</p>
+      </div>
     </div>
     <div class="dialog-actions">
       <button type="button" class="btn btn-text" onclick="this.closest('dialog').close()">Cancel</button>
@@ -177,17 +181,39 @@ async function openSettings(opener) {
   const dlg = document.getElementById('settings-dialog');
   const err = document.getElementById('settings-error');
   err.classList.add('hidden');
+  delete dlg.dataset.savedRetention;
   try {
     const res = await fetch('/api/settings');
     if (!res.ok) throw new Error(await apiError(res));
     const s = await res.json();
     document.getElementById('setting-retention').value = s.retention_days;
+    dlg.dataset.savedRetention = s.retention_days;
     document.getElementById('setting-segment').value = s.segment_minutes;
   } catch (e) {
     showError(err, "Couldn't load settings. " + e.message);
   }
   dlg.showModal();
 }
+
+document.getElementById('cleanup-now').addEventListener('click', async (e) => {
+  const btn = e.currentTarget;
+  const err = document.getElementById('settings-error');
+  const days = document.getElementById('settings-dialog').dataset.savedRetention;
+  if (!days) { showError(err, "Couldn't load settings. Reopen Settings and try again."); return; }
+  if (!confirm('Delete all recordings older than ' + days + ' days now? This cannot be undone.')) return;
+  err.classList.add('hidden');
+  setBusy(btn, true, 'Cleaning…');
+  try {
+    const res = await fetch('/api/cleanup', { method: 'POST' });
+    if (!res.ok) throw new Error(await apiError(res));
+    const r = await res.json();
+    snackbar(r.deleted_rows === 0 ? 'Nothing to clean up' : 'Deleted ' + r.deleted_rows + ' recording' + (r.deleted_rows === 1 ? '' : 's'));
+  } catch (ex) {
+    showError(err, "Couldn't clean up. " + ex.message);
+  } finally {
+    setBusy(btn, false);
+  }
+});
 
 document.getElementById('settings-form').addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -211,7 +237,9 @@ document.getElementById('settings-form').addEventListener('submit', async (e) =>
       body: JSON.stringify({ retention_days: parseInt(ret.value, 10), segment_minutes: parseInt(seg.value, 10) }),
     });
     if (!res.ok) throw new Error(await apiError(res));
-    document.getElementById('settings-dialog').close();
+    const dlg = document.getElementById('settings-dialog');
+    dlg.dataset.savedRetention = (await res.json()).retention_days;
+    dlg.close();
     snackbar('Settings saved');
   } catch (ex) {
     showError(err, "Couldn't save settings. " + ex.message);

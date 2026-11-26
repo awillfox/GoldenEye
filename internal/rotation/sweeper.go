@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"golden_eye/internal/config"
@@ -19,6 +20,7 @@ const maxDeleteBatch = 1000
 
 // Sweeper periodically deletes recordings older than the configured retention period.
 type Sweeper struct {
+	mu       sync.Mutex // serializes the hourly sweep and manual runs
 	db       *pgxpool.Pool
 	q        *sqlc.Queries
 	settings *config.Manager
@@ -42,7 +44,7 @@ func (sw *Sweeper) Run(ctx context.Context) {
 	defer ticker.Stop()
 
 	// Run once immediately on start to clean up after a restart.
-	sw.sweep(ctx)
+	sw.runLogged(ctx)
 
 	for {
 		select {
@@ -50,22 +52,38 @@ func (sw *Sweeper) Run(ctx context.Context) {
 			slog.Info("rotation sweeper stopped")
 			return
 		case <-ticker.C:
-			sw.sweep(ctx)
+			sw.runLogged(ctx)
 		}
 	}
 }
 
-// sweep deletes all recordings older than retention_days from the DB, the
-// filesystem and S3.
-func (sw *Sweeper) sweep(ctx context.Context) {
+// Result reports what one sweep removed.
+type Result struct {
+	DeletedRows    int `json:"deleted_rows"`
+	DeletedFiles   int `json:"deleted_files"`
+	AlreadyMissing int `json:"already_missing"`
+	DeletedObjects int `json:"deleted_objects"`
+}
+
+func (sw *Sweeper) runLogged(ctx context.Context) {
+	if _, err := sw.Sweep(ctx); err != nil {
+		slog.Error("rotation sweep: delete old recordings", "err", err)
+	}
+}
+
+// Sweep deletes all recordings older than retention_days from the DB, the
+// filesystem and S3. Safe to call concurrently with Run: sweeps are serialized.
+func (sw *Sweeper) Sweep(ctx context.Context) (Result, error) {
+	sw.mu.Lock()
+	defer sw.mu.Unlock()
+
 	days := int32(sw.settings.Get().RetentionDays) //nolint:gosec
 	paths, err := sw.q.DeleteOldRecordings(ctx, days)
 	if err != nil {
-		slog.Error("rotation sweep: delete old recordings", "err", err)
-		return
+		return Result{}, err
 	}
 
-	deleted, missing := 0, 0
+	res := Result{DeletedRows: len(paths)}
 	dirs := make(map[string]struct{})
 	keys := make([]string, 0, 2*len(paths))
 	for _, row := range paths {
@@ -78,32 +96,33 @@ func (sw *Sweeper) sweep(ctx context.Context) {
 		dirs[filepath.Dir(row.Path)] = struct{}{}
 		if removeErr := os.Remove(row.Path); removeErr != nil {
 			if os.IsNotExist(removeErr) {
-				missing++
+				res.AlreadyMissing++
 			} else {
 				slog.Warn("rotation sweep: remove file", "path", row.Path, "err", removeErr)
 			}
 		} else {
-			deleted++
+			res.DeletedFiles++
 		}
 		if row.ThumbnailPath.Valid && row.ThumbnailPath.String != "" {
 			_ = os.Remove(row.ThumbnailPath.String)
 		}
 	}
 
-	objectsDeleted := sw.deleteObjects(ctx, keys)
+	res.DeletedObjects = sw.deleteObjects(ctx, keys)
 
 	if len(paths) > 0 {
 		slog.Info("rotation sweep complete",
-			"deleted_rows", len(paths),
-			"deleted_files", deleted,
-			"already_missing", missing,
-			"deleted_objects", objectsDeleted,
+			"deleted_rows", res.DeletedRows,
+			"deleted_files", res.DeletedFiles,
+			"already_missing", res.AlreadyMissing,
+			"deleted_objects", res.DeletedObjects,
 		)
 	}
 
 	for dir := range dirs {
 		pruneEmptyDir(dir)
 	}
+	return res, nil
 }
 
 // deleteObjects removes the S3 copies of swept recordings and returns how many
